@@ -2,7 +2,7 @@
   "id": "wf-notes",
   "name": "Rapport de notes M2GL",
   "nodes": [
-    {"id": "in", "type": "input", "position": {"x": 40, "y": 120},
+    {"id": "in", "type": "input", "position": {"x": 0, "y": 120},
      "data": {"welcome_message": "Bonjour ! Je traite les notes du M2GL. Que voulez-vous faire ?"}},
     {"id": "agent", "type": "agent", "position": {"x": 320, "y": 120},
      "data": {
@@ -13,12 +13,12 @@
        "max_iterations": 15,
        "memory": true
      }},
-    {"id": "excel", "type": "excel_tool", "position": {"x": 240, "y": 320},
+    {"id": "excel", "type": "excel_tool", "position": {"x": 180, "y": 340},
      "data": {"root": "workspace/data", "allow_read": true, "allow_write": true, "human_review": true}},
-    {"id": "fs", "type": "fs_tool", "position": {"x": 440, "y": 320},
+    {"id": "fs", "type": "fs_tool", "position": {"x": 460, "y": 340},
      "data": {"root": "workspace", "extensions": [".xlsx", ".csv", ".txt"],
               "allow_write": true, "allow_delete": false, "human_review": true}},
-    {"id": "out", "type": "output", "position": {"x": 600, "y": 120}, "data": {"format": "markdown"}}
+    {"id": "out", "type": "output", "position": {"x": 640, "y": 120}, "data": {"format": "markdown"}}
   ],
   "edges": [
     {"id": "e-in-agent", "source": "in", "target": "agent"},

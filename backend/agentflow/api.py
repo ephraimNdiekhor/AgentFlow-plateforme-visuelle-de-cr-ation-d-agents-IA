@@ -5,14 +5,25 @@ Déjà présents pour préparer la Partie 2 : GET/PUT /workflows/{id}, POST /wor
 POST /runs/{run_id}/decision, GET /runs/{run_id}, GET /runs/{run_id}/events (rejeu SSE),
 GET /workflows/{id}/runs.
 
-HYPOTHÈSE (Partie 1) : une exécution est synchrone ; POST .../runs rend la main quand l'agent
-a fini ou se met en pause avant une écriture (status "interrupted"). Le flux SSE en direct
-viendra en Partie 2 ; pour l'instant /events rejoue les événements enregistrés.
+Partie 1 : une exécution est synchrone ; POST .../runs rend la main quand l'agent a fini ou se
+met en pause avant une écriture (status "interrupted").
+
+Partie 2 (canevas React Flow) :
+  - "background": true dans le corps de POST .../runs et de POST /runs/{id}/decision lance
+    l'exécution dans un fil d'arrière-plan et rend la main tout de suite (status "running") ;
+  - GET /runs/{id}/events diffuse alors les événements EN DIRECT (SSE) tant que le statut vaut
+    "running", puis se ferme ; ?after=N saute les N premiers événements (reconnexion) ;
+  - GET /workflows liste les workflows enregistrés (bouton « Ouvrir » du canevas) ;
+  - le modèle simulé "scenario-notes" (provider "fake") est enregistré au démarrage pour
+    répéter la démo depuis le canevas sans clé d'API.
+Sans "background", le comportement de la Partie 1 est inchangé (tests existants).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -36,11 +47,14 @@ class RunRequest(BaseModel):
     message: str
     # Avec memory=true sur l'Agent, réutiliser le même conversation_id garde l'historique.
     conversation_id: str | None = None
+    # Partie 2 : true = exécution en arrière-plan, suivie en direct par GET /runs/{id}/events.
+    background: bool = False
 
 
 class Decision(BaseModel):
     approve: bool
     comment: str | None = None
+    background: bool = False
 
 
 class RunOut(BaseModel):
@@ -59,6 +73,9 @@ def create_app(db_url: str | None = None, checkpoint_path: str | None = None) ->
         conn = sqlite3.connect(checkpoint_path or settings.checkpoint_path(), check_same_thread=False)
         app.state.checkpointer = SqliteSaver(conn)
         app.state.checkpointer.setup()
+        # Modèle simulé disponible pour le canevas (provider "fake", model "scenario-notes").
+        from . import scenario_simule
+        scenario_simule.enregistrer()
         yield
         conn.close()
 
@@ -98,20 +115,54 @@ def create_app(db_url: str | None = None, checkpoint_path: str | None = None) ->
                 s.commit()
         return ecrire
 
-    def _executer(request: Request, s, run: RunRow, **kw) -> RunOut:
+    def _executer(request: Request, s, run: RunRow, background: bool = False, **kw) -> RunOut:
         wf = Workflow.model_validate(run.definition)
+        sessions = request.app.state.sessions
         try:
             agent = compiler(wf, request.app.state.checkpointer,
-                             journal=_journal(request.app.state.sessions, run.workflow_id, run.id))
+                             journal=_journal(sessions, run.workflow_id, run.id))
         except WorkflowInvalide as e:
             raise HTTPException(422, detail=[i.model_dump() for i in e.issues])
+        if background:
+            # Le statut passe à "running" AVANT de rendre la main : une 2e décision envoyée
+            # pendant l'exécution reçoit 409 au lieu de relancer le graphe.
+            run.status, run.pending = "running", None
+            s.commit()
+            threading.Thread(target=_executer_en_fond, args=(sessions, agent, run.id, run.thread_id, kw),
+                             daemon=True).start()
+            return _run_out(run)
         res: ResultatExecution = executer(agent, run.thread_id, **kw)
         run.status, run.output, run.pending = res.status, res.output, res.pending
         run.events = list(run.events or []) + res.events
         s.commit()
         return _run_out(run)
 
+    def _executer_en_fond(sessions, agent, run_id: str, thread_id: str, kw: dict) -> None:
+        """Fil d'arrière-plan : chaque événement est enregistré dès qu'il arrive (pour le SSE)."""
+
+        def enregistrer(ev: dict) -> None:
+            with sessions() as s2:
+                r = s2.get(RunRow, run_id)
+                r.events = list(r.events or []) + [ev]  # réaffectation : SQLAlchemy voit le changement
+                s2.commit()
+
+        try:
+            res = executer(agent, thread_id, on_event=enregistrer, **kw)
+            status, output, pending = res.status, res.output, res.pending
+        except Exception as erreur:  # filet de sécurité : le run ne doit pas rester "running"
+            enregistrer({"type": "error", "message": f"{type(erreur).__name__}: {erreur}"})
+            status, output, pending = "failed", None, None
+        with sessions() as s2:
+            r = s2.get(RunRow, run_id)
+            r.status, r.output, r.pending = status, output, pending
+            s2.commit()
+
     # ---------- Workflows ----------
+
+    @app.get("/workflows")
+    def lister_workflows(s=Depends(db)) -> list[dict]:
+        rows = s.scalars(select(WorkflowRow).order_by(WorkflowRow.updated_at.desc()))
+        return [{"id": r.id, "name": r.name, "updated_at": r.updated_at.isoformat()} for r in rows]
 
     @app.post("/workflows", status_code=201)
     def creer_workflow(definition: dict, s=Depends(db)) -> dict:
@@ -156,7 +207,7 @@ def create_app(db_url: str | None = None, checkpoint_path: str | None = None) ->
                      message=body.message, status="running", events=[])
         s.add(run)
         s.commit()
-        return _executer(request, s, run, message=body.message)
+        return _executer(request, s, run, background=body.background, message=body.message)
 
     @app.post("/runs/{run_id}/decision", response_model=RunOut)
     def decider(run_id: str, body: Decision, request: Request, s=Depends(db)) -> RunOut:
@@ -165,8 +216,9 @@ def create_app(db_url: str | None = None, checkpoint_path: str | None = None) ->
             raise HTTPException(404, f"Exécution inconnue : {run_id}")
         if run.status != "interrupted":
             raise HTTPException(409, f"Aucune action en attente (statut : {run.status}).")
-        run.events = list(run.events or []) + [{"type": "decision", **body.model_dump()}]
-        return _executer(request, s, run, decision=body.model_dump())
+        decision = body.model_dump(exclude={"background"})
+        run.events = list(run.events or []) + [{"type": "decision", **decision}]
+        return _executer(request, s, run, background=body.background, decision=decision)
 
     @app.get("/runs/{run_id}", response_model=RunOut)
     def lire_run(run_id: str, s=Depends(db)) -> RunOut:
@@ -176,17 +228,30 @@ def create_app(db_url: str | None = None, checkpoint_path: str | None = None) ->
         return _run_out(run)
 
     @app.get("/runs/{run_id}/events")
-    def evenements(run_id: str, s=Depends(db)):
-        run = s.get(RunRow, run_id)
-        if run is None:
+    def evenements(run_id: str, request: Request, after: int = 0, s=Depends(db)):
+        """Flux SSE. Rejoue les événements déjà enregistrés (à partir du n° `after`), puis, tant que
+        l'exécution est "running", envoie les nouveaux dès qu'ils sont écrits. Se ferme ensuite."""
+        if s.get(RunRow, run_id) is None:
             raise HTTPException(404, f"Exécution inconnue : {run_id}")
-        events = list(run.events or [])
+        sessions = request.app.state.sessions
 
-        def flux():
-            for ev in events:
-                yield f"event: {ev['type']}\ndata: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
+        async def flux():
+            envoyes = max(after, 0)
+            while True:
+                with sessions() as s2:
+                    run = s2.get(RunRow, run_id)
+                    events, status = list(run.events or []), run.status
+                for i, ev in enumerate(events[envoyes:], start=envoyes):
+                    # "id:" = numéro de l'événement, utile pour reprendre avec ?after=
+                    yield (f"id: {i + 1}\nevent: {ev['type']}\n"
+                           f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n")
+                envoyes = len(events)
+                if status != "running" or await request.is_disconnected():
+                    break
+                await asyncio.sleep(0.2)
 
-        return StreamingResponse(flux(), media_type="text/event-stream")
+        return StreamingResponse(flux(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/runs/{run_id}/tool-calls")
     def journal(run_id: str, s=Depends(db)) -> list[dict]:

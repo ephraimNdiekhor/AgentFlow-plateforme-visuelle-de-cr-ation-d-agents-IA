@@ -1,4 +1,4 @@
-# AgentFlow — back-end (Partie 1 : outils, moteur, API minimale)
+# AgentFlow — back-end (outils, moteur, API)
 
 Le canevas envoie un workflow JSON ; le **compilateur** le valide (Pydantic + règles métier),
 instancie les outils reliés à l'Agent (Tool01 Excel, Tool02 fichiers), puis construit un graphe
@@ -35,16 +35,26 @@ Les racines des blocs (`workspace/data`, `workspace`) sont relatives à `AGENTFL
 
 | Méthode | Route | Rôle |
 |---|---|---|
+| GET | `/workflows` | Liste des workflows enregistrés (Partie 2, bouton « Ouvrir » du canevas) |
 | POST | `/workflows` | Créer un workflow (JSON du canevas) — 201, 409 si l'id existe, 422 si schéma invalide |
 | GET, PUT | `/workflows/{id}` | Charger, enregistrer |
 | POST | `/workflows/{id}/validate` | `{valid, issues: [{node_id, message, severity}]}` |
-| POST | `/workflows/{id}/runs` | `{message, conversation_id?}` → `{run_id, status, output, pending, events}` |
-| POST | `/runs/{run_id}/decision` | `{approve, comment?}` : reprend après une pause |
-| GET | `/runs/{run_id}` , `/runs/{run_id}/events` | État ; événements en SSE (rejeu) |
+| POST | `/workflows/{id}/runs` | `{message, conversation_id?, background?}` → `{run_id, status, output, pending, events}` |
+| POST | `/runs/{run_id}/decision` | `{approve, comment?, background?}` : reprend après une pause |
+| GET | `/runs/{run_id}` , `/runs/{run_id}/events?after=N` | État ; événements en SSE (en direct tant que `running`) |
 | GET | `/runs/{run_id}/tool-calls` | Journal des appels d'outils (fonction, arguments, durée, résultat) |
 | GET | `/workflows/{id}/runs` | Historique |
 
-`status` vaut `interrupted` (écriture en attente, détail dans `pending`), `completed` ou `failed`.
+`status` vaut `running` (exécution en arrière-plan), `interrupted` (écriture en attente, détail dans
+`pending`), `completed` ou `failed`.
+
+**Mode direct (Partie 2, utilisé par le canevas)** : avec `"background": true`, `POST .../runs` et
+`POST .../decision` rendent la main tout de suite (`status: "running"`) et l'agent tourne dans un fil
+d'arrière-plan qui enregistre chaque événement dès qu'il est produit. `GET /runs/{id}/events` rejoue
+les événements déjà enregistrés (à partir du n° `after`), puis envoie les nouveaux en direct tant que
+l'exécution est `running`, et se ferme. Sans `background`, le comportement de la Partie 1 est inchangé.
+Le modèle simulé `scenario-notes` (provider `fake`) est enregistré au démarrage de l'API : on peut
+répéter la démo depuis le canevas sans clé.
 Événements : `node_start`, `tool_call`, `tool_result`, `interrupt`, `message`, `end`, `error`,
 avec `node_id` = id du bloc du canevas (pour l'allumer).
 
@@ -74,8 +84,8 @@ START → modele ─(appels d'outils)→ validation ─(approuvé)→ outils →
 
 ## Hypothèses (à valider par le groupe)
 
-1. Exécution **synchrone** en Partie 1 : `POST /runs` rend la main à la fin ou à la première pause.
-   Le flux SSE en direct est pour la Partie 2 ; `/events` rejoue pour l'instant les événements stockés.
+1. Exécution **synchrone** par défaut (Partie 1) ; **en arrière-plan** avec `background: true`
+   (Partie 2). Le SSE interroge la base toutes les 0,2 s : simple et suffisant pour un seul serveur.
 2. Une décision s'applique au **lot entier** d'appels du même tour ; un refus renvoie au modèle un
    message lisible pour chaque appel du lot, puis l'agent continue.
 3. Mémoire : avec `memory: true`, réutiliser un `conversation_id` garde l'historique ; sinon chaque

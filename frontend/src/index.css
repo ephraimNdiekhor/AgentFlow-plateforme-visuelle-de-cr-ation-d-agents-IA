@@ -1,0 +1,49 @@
+/* Tailwind CSS v4 : une seule ligne suffit, les classes utilisées dans le code sont générées. */
+@import "tailwindcss";
+
+/* Poignée « outils » de l'Agent et des outils : plus grosse et carrée, pour la repérer. */
+.react-flow__handle.poignee-outils {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: #059669;
+}
+
+/* Liens outils -> Agent en pointillés verts. */
+.react-flow__edge.lien-outils .react-flow__edge-path {
+  stroke: #059669;
+  stroke-dasharray: 4 3;
+}
+
+/* Bloc en cours d'exécution : léger « battement ». */
+@keyframes battement {
+  50% { box-shadow: 0 0 0 8px rgb(59 130 246 / 0.15); }
+}
+.bloc-actif { animation: battement 1s ease-in-out infinite; }
+
+/* Mise en forme minimale du Markdown de la réponse finale. */
+.markdown h1, .markdown h2, .markdown h3 { font-weight: 600; margin: 0.4em 0 0.2em; }
+.markdown ul { list-style: disc; padding-left: 1.2em; }
+.markdown ol { list-style: decimal; padding-left: 1.2em; }
+.markdown code { background: #ede9fe; padding: 0 3px; border-radius: 3px; }
+.markdown table { border-collapse: collapse; }
+.markdown td, .markdown th { border: 1px solid #ddd; padding: 2px 6px; }
+
+/* Nos types "input" et "output" portent le même nom que des types intégrés à React Flow, qui ont
+   un style par défaut (largeur 150 px, cadre, texte centré). On l'annule : notre BlocNode dessine tout. */
+.react-flow__node-input,
+.react-flow__node-output {
+  width: auto;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: left;
+}
+.react-flow__node-input.selected,
+.react-flow__node-output.selected,
+.react-flow__node-input:hover,
+.react-flow__node-output:hover {
+  box-shadow: none;
+}
