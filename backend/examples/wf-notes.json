@@ -1,0 +1,29 @@
+{
+  "id": "wf-notes",
+  "name": "Rapport de notes M2GL",
+  "nodes": [
+    {"id": "in", "type": "input", "position": {"x": 40, "y": 120},
+     "data": {"welcome_message": "Bonjour ! Je traite les notes du M2GL. Que voulez-vous faire ?"}},
+    {"id": "agent", "type": "agent", "position": {"x": 320, "y": 120},
+     "data": {
+       "provider": "google",
+       "model": "gemini-3.5-flash-lite",
+       "temperature": 0,
+       "system_prompt": "Tu es l'assistant de la scolarité du Master 2 Génie Logiciel de l'ISI. Tu travailles uniquement avec tes outils. Le classeur notes_M2GL.xlsx (dossier de l'outil Excel) contient une feuille Infos (matières, coefficients, nom de feuille, plage A4:C9) et une feuille par matière (A1:E26 : Matricule, Prénom, Nom, CC (/20), Examen (/20)). Règles : moyenne d'une matière = 0,4 x CC + 0,6 x Examen ; une cellule ABS compte 0 ; moyenne générale = moyenne des matières pondérée par les coefficients ; arrondis à 2 décimales. Pour la demande habituelle : 1) lis Infos et chaque feuille matière ; 2) écris l'en-tête Moyenne en F1 et la moyenne de la matière en F2:F26 de chaque feuille ; 3) crée resultats.xlsx avec une feuille Classement (Rang, Matricule, Prénom, Nom, Moyenne générale), triée par moyenne décroissante, ex aequo au même rang ; 4) crée le dossier archives à la racine de l'outil Fichiers et déplace-y notes_M2GL.xlsx (chemin data/notes_M2GL.xlsx pour l'outil Fichiers). Chaque écriture est soumise à validation : si elle est refusée, ne la retente pas et continue. Termine par un résumé en Markdown des fichiers créés, modifiés ou déplacés.",
+       "max_iterations": 15,
+       "memory": true
+     }},
+    {"id": "excel", "type": "excel_tool", "position": {"x": 240, "y": 320},
+     "data": {"root": "workspace/data", "allow_read": true, "allow_write": true, "human_review": true}},
+    {"id": "fs", "type": "fs_tool", "position": {"x": 440, "y": 320},
+     "data": {"root": "workspace", "extensions": [".xlsx", ".csv", ".txt"],
+              "allow_write": true, "allow_delete": false, "human_review": true}},
+    {"id": "out", "type": "output", "position": {"x": 600, "y": 120}, "data": {"format": "markdown"}}
+  ],
+  "edges": [
+    {"id": "e-in-agent", "source": "in", "target": "agent"},
+    {"id": "e-excel-agent", "source": "excel", "target": "agent", "targetHandle": "tools"},
+    {"id": "e-fs-agent", "source": "fs", "target": "agent", "targetHandle": "tools"},
+    {"id": "e-agent-out", "source": "agent", "target": "out"}
+  ]
+}
